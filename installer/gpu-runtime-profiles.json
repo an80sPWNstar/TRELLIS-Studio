@@ -2,10 +2,10 @@
   "schema": 1,
   "gpus": {
     "6.1": { "id": "pascal", "windows": null, "unirig": null },
-    "7.5": { "id": "turing", "windows": "torch28-cu128", "unirig": null, "experimental": true },
-    "8.6": { "id": "ampere", "windows": "torch28-cu128", "unirig": "torch25-cu124" },
-    "8.9": { "id": "ada", "windows": "torch28-cu128", "unirig": "torch25-cu124" },
-    "12.0": { "id": "blackwell", "windows": "torch28-cu128", "unirig": "torch28-cu128-blackwell", "disable_xformers_fa3": true, "experimental": true }
+    "7.5": { "id": "turing", "windows": "torch28-cu128", "linux": "torch28-cu128-linux", "unirig": null, "experimental": true },
+    "8.6": { "id": "ampere", "windows": "torch28-cu128", "linux": "torch28-cu128-linux", "unirig": "torch25-cu124" },
+    "8.9": { "id": "ada", "windows": "torch28-cu128", "linux": "torch28-cu128-linux", "unirig": "torch25-cu124" },
+    "12.0": { "id": "blackwell", "windows": "torch28-cu128", "linux": "torch28-cu128-linux", "unirig": "torch28-cu128-blackwell", "disable_xformers_fa3": true, "experimental": true }
   },
   "hi3d": {
     "compute_capabilities": ["8.6", "8.9"],
@@ -39,6 +39,22 @@
         "cumesh-0.0.1-cp311-cp311-win_amd64.whl",
         "flex_gemm-0.0.1-cp311-cp311-win_amd64.whl",
         "o_voxel-0.0.1-cp311-cp311-win_amd64.whl"
+      ]
+    }
+  },
+  "linux": {
+    "torch28-cu128-linux": {
+      "driver_min": "570.26",
+      "reference_vram_mib": 12000,
+      "index_url": "https://download.pytorch.org/whl/cu128",
+      "packages": ["torch==2.8.0+cu128", "torchvision==0.23.0+cu128", "xformers==0.0.32.post2"],
+      "requirements": "requirements-linux.txt",
+      "build_extensions": [
+        { "name": "cumesh", "git": "https://github.com/JeffreyXiang/CuMesh.git", "commit": "12289e1062f0603f2f0d0771b02e1395d247f26f" },
+        { "name": "flex_gemm", "git": "https://github.com/JeffreyXiang/FlexGEMM.git", "commit": "9f2f050396be3cc48894d15ce308e9672a07c677" },
+        { "name": "o_voxel", "path": "engine/o-voxel", "vendor": [
+          { "name": "eigen", "path": "third_party/eigen", "git": "https://gitlab.com/libeigen/eigen.git", "commit": "21e4582d1739107337a03460c81412981130373e" }
+        ] }
       ]
     }
   },

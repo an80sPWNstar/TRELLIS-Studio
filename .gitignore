@@ -143,18 +143,22 @@
 !/package.json
 !/package-lock.json
 !/requirements-windows.txt
+!/requirements-linux.txt
 !/requirements-mcp.txt
 !/requirements-mcp-lock.txt
 !/Install TRELLIS Studio.cmd
 !/Install-Studio.ps1
+!/install-studio.sh
 !/Open TRELLIS.cmd
 !/Open TRELLIS Server.cmd
 !/Ouvrir TRELLIS.cmd
 !/Arreter TRELLIS.cmd
 !/Arreter-TRELLIS.ps1
 !/Start-Studio.ps1
+!/start-studio.sh
 !/Start-Server.ps1
 !/Stop-Server.ps1
+!/stop-studio.sh
 !/web/
 !/docs/
 !/licenses/

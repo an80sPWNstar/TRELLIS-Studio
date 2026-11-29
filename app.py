@@ -60,7 +60,11 @@ SOURCE_REVISION=(json.loads(_bundle.read_text(encoding='utf-8'))['source_revisio
                  else hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
 def gpu_description():
     try:
-        value=subprocess.check_output(['nvidia-smi','--query-gpu=name,memory.total','--format=csv,noheader,nounits'],text=True,timeout=5,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)).splitlines()[0]
+        visible=os.environ.get('CUDA_VISIBLE_DEVICES','').split(',')[0].strip()
+        # Linux multi-GPU hosts pin a card (UUID, or index in PCI order); nvidia-smi ignores CUDA_VISIBLE_DEVICES, so name it.
+        by_index=visible.isdigit() and os.environ.get('CUDA_DEVICE_ORDER')=='PCI_BUS_ID'
+        pinned=[f'--id={visible}'] if os.name!='nt' and (visible.startswith('GPU-') or by_index) else []
+        value=subprocess.check_output(['nvidia-smi','--query-gpu=name,memory.total','--format=csv,noheader,nounits',*pinned],text=True,timeout=5,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)).splitlines()[0]
         name,memory=value.rsplit(',',1)
         return f'{name.strip()} · {round(float(memory)/1024,1):g} GB'
     except (OSError,ValueError,subprocess.SubprocessError,IndexError):return 'No NVIDIA GPU detected'
@@ -103,7 +107,7 @@ def stop_worker():
                 pid=int(pid_path.read_text().strip())
                 config_path=ROOT/'config'/'runtime.json'
                 config=json.loads(config_path.read_text(encoding='utf-8-sig')) if config_path.exists() else {}
-                if pid>1: subprocess.run(['wsl.exe','-d',config.get('wsl_distribution','Ubuntu-22.04'),'--','kill','-TERM','--','-'+str(pid)],timeout=8,capture_output=True,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                if pid>1 and (os.name=='nt' or (os.getpgid(pid)==pid and b'run-model.sh' in open(f'/proc/{pid}/cmdline','rb').read())): subprocess.run([*(['wsl.exe','-d',config.get('wsl_distribution','Ubuntu-22.04'),'--'] if os.name=='nt' else []),'kill','-TERM','--','-'+str(pid)],timeout=8,capture_output=True,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
             except (OSError,ValueError,subprocess.TimeoutExpired): pass
     try: children = psutil.Process(PROCESS.pid).children(recursive=True)
     except psutil.NoSuchProcess: children = []

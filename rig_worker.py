@@ -1,6 +1,6 @@
 """Studio rig worker: isolated UniRig inference, followed by local Blender export."""
 from pathlib import Path
-import hashlib, json, math, shutil, subprocess, sys, time, traceback
+import hashlib, json, math, os, shutil, subprocess, sys, time, traceback
 from studio_import import find_blender, validate_glb
 from rig_landmarks import validate_rig_options
 from studio_workspace import write
@@ -8,13 +8,17 @@ from studio_workspace import write
 ROOT=Path(__file__).resolve().parent;JOB=Path(sys.argv[1]).resolve();started=time.time()
 work = JOB / 'rig-work'
 distro = 'Ubuntu-22.04'
+# Windows reaches UniRig through WSL; native Linux runs the same scripts directly.
+WSL = ['wsl.exe','-d',distro,'--exec'] if os.name == 'nt' else []
 
 def status(state,stage,progress,**extra):
     write(JOB/'status.json', dict(state=state, stage=stage, progress=progress,
                                  elapsed=round(time.time()-started,1), **extra))
 
 def linux_path(path):
-    return subprocess.check_output(['wsl.exe','-d',distro,'--exec','wslpath','-a','-u',str(path)],encoding='utf-8').strip()
+    if not WSL:
+        return str(Path(path).resolve())
+    return subprocess.check_output([*WSL,'wslpath','-a','-u',str(path)],encoding='utf-8').strip()
 
 def read_landmark_verification():
     try:
@@ -96,7 +100,8 @@ creature_phase = None
 try:
     config_path=ROOT/'config'/'runtime.json'
     config=json.loads(config_path.read_text(encoding='utf-8-sig')) if config_path.exists() else {}
-    distro=config.get('wsl_distribution',distro)
+    distro=config.get('wsl_distribution') or distro
+    if WSL:WSL[2]=distro  # WSL was built at import with the default; use the configured distribution.
     settings=json.loads((JOB/'settings.json').read_text(encoding='utf-8'))
     if settings.get('rig_options'):
         settings['rig_options']=validate_rig_options(settings['rig_options'])
@@ -142,7 +147,7 @@ try:
         phase = 'UniRig'
         status('running','Starting UniRig',5)
         (work / 'creature-error.json').unlink(missing_ok=True)
-        command=['wsl.exe','-d',distro,'--exec','setsid','--wait','bash',linux_path((ROOT/'UniRig'/'run-model.sh').resolve()),linux_path(JOB)]
+        command=[*WSL,'setsid','--wait','bash',linux_path((ROOT/'UniRig'/'run-model.sh').resolve()),linux_path(JOB)]
         subprocess.run(command,stdout=sys.stdout,stderr=subprocess.STDOUT,check=True,timeout=2400,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         if creature_phase == 'draft':
             from creature_rig_detection import complete_predicted_centaur, normalize_predicted_wings
@@ -211,7 +216,8 @@ except Exception as error:
     if pid_path.is_file():
         try:
             pid=int(pid_path.read_text().strip())
-            if pid>1:subprocess.run(['wsl.exe','-d',distro,'--exec','kill','-TERM','--','-'+str(pid)],capture_output=True,timeout=8,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            # Native Linux: only signal a live run-model.sh group leader, never a reused PID.
+            if pid>1 and (WSL or (os.getpgid(pid)==pid and b'run-model.sh' in open(f'/proc/{pid}/cmdline','rb').read())):subprocess.run([*WSL,'kill','-TERM','--','-'+str(pid)],capture_output=True,timeout=8,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         except (OSError,ValueError,subprocess.TimeoutExpired):pass
     traceback.print_exc()
     if creature_phase:

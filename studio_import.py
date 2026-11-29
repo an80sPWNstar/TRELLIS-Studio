@@ -33,9 +33,12 @@ def find_blender():
     if isinstance(configured, str) and configured:
         path = Path(configured)
         return path if path.is_absolute() and path.is_file() else None
-    on_path = shutil.which('blender.exe')
+    on_path = shutil.which('blender.exe' if os.name == 'nt' else 'blender')
     if on_path:
         return Path(on_path)
+    if os.name != 'nt':
+        bundled = runtime.parent.parent / '.tools/blender/blender'
+        return bundled if bundled.is_file() else None
     program_files = os.environ.get('ProgramW6432') or os.environ.get('PROGRAMFILES', 'C:/Program Files')
     candidates = sorted(Path(program_files).glob('Blender Foundation/Blender */blender.exe'), reverse=True)
     if candidates:

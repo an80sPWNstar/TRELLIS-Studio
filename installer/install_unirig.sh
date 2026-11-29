@@ -38,7 +38,8 @@ else
 fi
 # User-local runtime libraries: does not install a Linux NVIDIA driver or require sudo.
 cd "$UNIRIG_ENV/runtime/packages"
-apt-get download libsm6 libice6 libgomp1
+# libusb: Open3D links libusb-1.0.so.0, which minimal WSL/server images (Ubuntu 24.04) lack.
+apt-get download libsm6 libice6 libgomp1 libusb-1.0-0
 for pkg in ./*.deb;do dpkg-deb -x "$pkg" "$UNIRIG_ENV/runtime";done
 if [ "${1:-}" = --packages-only ]; then
     "$PY" "$STUDIO_ROOT/UniRig/check-runtime.py" --gpu-only

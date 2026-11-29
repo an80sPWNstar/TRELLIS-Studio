@@ -251,6 +251,37 @@ The full Pixal3D installer also installs the small face detector. To add it to a
 
 Re-running the optional installer verifies existing downloads and repairs the setup without replacing your collection. The normal Studio installer and **Game - Default** remain the single-image entry point.
 
+## Linux (native, NVIDIA)
+
+This section covers a source installation on **Ubuntu 24.04 x86_64** with an NVIDIA GPU, without WSL. UniRig rigging runs natively on Linux.
+
+### Prerequisites
+
+| Item | Requirement |
+| --- | --- |
+| Driver | NVIDIA driver 570.26 or newer. |
+| CUDA | CUDA toolkit 12.4 or newer with `nvcc`, at `/usr/local/cuda` by default. Set `CUDA_HOME` if it is elsewhere. |
+| Tools | `git`, `curl`, a C/C++ compiler (`build-essential`), Node.js with npm, and `iproute2` (provides `ss`). |
+| Blender | Blender 5.2 LTS, on `PATH` as `blender`, or extracted to `.tools/blender/` so that `.tools/blender/blender` exists. |
+
+### Installation
+
+```bash
+./install-studio.sh
+```
+
+The installer asks you to read `licenses/DINOv3-LICENSE.md` and accept the DINOv3 licence. To accept without the prompt, add `--accept-dinov3-license` after reading that file. Other options: `--skip-rig`, `--rig-only`, `--workshop-only`, `--verify-only`, `--no-launch`, `--plan`. `--with-kimodo` is Windows-only.
+
+The installer downloads a checksum-verified uv and a private Python 3.11, installs the pinned PyTorch 2.8 (CUDA 12.8) stack, and compiles CuMesh, FlexGEMM and O-Voxel for the GPU it runs on. The compile takes a while. `MAX_JOBS` limits parallel compile jobs (default 8), and `TORCH_CUDA_ARCH_LIST` overrides the target architectures, for example `8.6;12.0`.
+
+**Multi-GPU machines:** CUDA and `nvidia-smi` number cards differently, so select the card by UUID, not index. `nvidia-smi -L` lists the UUIDs. Then prefix install and start with `CUDA_VISIBLE_DEVICES=GPU-xxxxxxxx-...`. Index values are refused unless `CUDA_DEVICE_ORDER=PCI_BUS_ID` is also set.
+
+### Starting and stopping
+
+Run `./start-studio.sh [--no-browser]` to start and `./stop-studio.sh` to stop. Stop never interrupts a running generation or export; it exits with a message instead.
+
+The server listens on `127.0.0.1` only: UI and API on port 7860 (`TRELLIS_PORT`), MCP bridge on port 7861 (`TRELLIS_MCP_PORT`). From another machine, run `ssh -L 7860:127.0.0.1:7860 <host>`, then open http://127.0.0.1:7860.
+
 ## Starting, stopping and connections
 
 Double-click **Open TRELLIS.cmd** or **Ouvrir TRELLIS.cmd**. The launcher checks
