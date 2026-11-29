@@ -356,7 +356,7 @@ def pinned_checkout(git, commit, dest):
     if head!=commit:raise RuntimeError(f'{dest.name} source is at {head}, expected {commit}. Delete .build and run again.')
 
 
-def build_linux_extensions(uv, python, plan):
+def build_linux_extensions(uv, python, plan, plan_id):
     """Linux has no prebuilt Studio wheels: compile the CUDA extensions for the selected GPU."""
     cuda_home=Path(os.environ.get('CUDA_HOME','/usr/local/cuda'))
     if not (cuda_home/'bin/nvcc').is_file():
@@ -365,10 +365,16 @@ def build_linux_extensions(uv, python, plan):
     capability=subprocess.check_output([str(python),'-c','import torch;print("%d.%d"%torch.cuda.get_device_capability())'],text=True,cwd=ROOT).strip()
     env=dict(os.environ,CUDA_HOME=str(cuda_home),TORCH_CUDA_ARCH_LIST=os.environ.get('TORCH_CUDA_ARCH_LIST',capability),MAX_JOBS=os.environ.get('MAX_JOBS','8'))
     env['PATH']=str(cuda_home/'bin')+os.pathsep+env.get('PATH','')
-    build=ROOT/'.build';build.mkdir(exist_ok=True)
+    patched=bool(plan.get('cxx_standard') or plan.get('drop_pascal'))
+    build=ROOT/'.build'/plan_id if patched else ROOT/'.build'
+    build.mkdir(parents=True,exist_ok=True)
     for extension in plan['build_extensions']:
         if 'path' in extension:
             source_dir=ROOT/extension['path']
+            if patched:
+                # Patched plans build from their own copy of the engine source, never the tree the default plan uses.
+                source_dir=build/extension['name'];shutil.rmtree(source_dir,ignore_errors=True)
+                shutil.copytree(ROOT/extension['path'],source_dir,ignore=shutil.ignore_patterns('build','*.egg-info','__pycache__'))
             # The engine archive has no git submodules: restore them from their pinned commits.
             for vendored in extension.get('vendor',[]):
                 cache=build/vendored['name'];pinned_checkout(vendored['git'],vendored['commit'],cache)
@@ -376,17 +382,29 @@ def build_linux_extensions(uv, python, plan):
                 shutil.copytree(cache,target,ignore=shutil.ignore_patterns('.git'))
         else:
             source_dir=build/extension['name'];pinned_checkout(extension['git'],extension['commit'],source_dir)
+        if patched:
+            # Switching back to the default plan must find the engine source unchanged, so these edits touch only the per-plan copy or checkout.
+            setup_py=source_dir/'setup.py';text=setup_py.read_text(encoding='utf-8')
+            # Torch 2.13 headers need C++20; the pinned sources ask for C++17.
+            if plan.get('cxx_standard'):text=text.replace('c++17','c++'+plan['cxx_standard'])
+            # CUDA 13 dropped Pascal; O-Voxel hard-codes sm_61 in its arch list.
+            if plan.get('drop_pascal'):text='\n'.join(line for line in text.splitlines() if 'compute_61' not in line).replace("'6.1;","'")+'\n'
+            setup_py.write_text(text,encoding='utf-8')
         print(f"Building {extension['name']} for CUDA {env['TORCH_CUDA_ARCH_LIST']}...",flush=True)
         run(uv,'pip','install','--python',python,'--no-build-isolation','--no-deps','--reinstall-package',extension['name'],source_dir,env=env)
 
 
-def install_native_packages(uv, python, plan):
+def install_native_packages(uv, python, plan, plan_id):
     run(uv,'pip','install','--python',python,'--only-binary',':all:',
         *plan['packages'],'--index-url',plan['index_url'])
-    run(uv,'pip','install','--python',python,'-r',ROOT/REQUIREMENTS)
+    overrides=[]
+    if plan.get('requirement_overrides'):
+        override_file=ROOT/'.downloads'/'requirement-overrides.txt';override_file.parent.mkdir(exist_ok=True)
+        override_file.write_text('\n'.join(plan['requirement_overrides'])+'\n');overrides=['--overrides',override_file]
+    run(uv,'pip','install','--python',python,'-r',ROOT/plan.get('requirements',REQUIREMENTS),*overrides)
     if not WINDOWS:
         run(uv,'pip','install','--python',python,'setuptools==78.1.0','wheel==0.48.0','ninja==1.13.2')
-        build_linux_extensions(uv,python,plan)
+        build_linux_extensions(uv,python,plan,plan_id)
         return
     wheel_paths=[ROOT/'engine/whl'/filename for filename in plan['native_wheels']]
     run(uv,'pip','install','--python',python,'--no-deps',*wheel_paths)
@@ -454,13 +472,19 @@ def main():
     if WINDOWS and not skip_rig:run('wsl.exe','-d',distribution,'--exec','true',timeout=25)
     source('engine',manifest['sources']['engine'])
     python=ensure_venvs(args.uv)
-    install_native_packages(args.uv,python,plan)
+    install_native_packages(args.uv,python,plan,plan_id)
     run(args.uv,'pip','install','--python',venv_python('.mcp-venv'),'-r',ROOT/'requirements-mcp-lock.txt')
     ensure_web()
     run(python,'-B',ROOT/'gpu_runtime.py',label='Checking the installed CUDA extensions before model downloads...',timeout=180)
     download_assets(manifest,{'generation','animations'})
     config=ROOT/'config/runtime.json';config.parent.mkdir(exist_ok=True)
     if not config.exists():config.write_text(json.dumps(dict(wsl_distribution=distribution) if WINDOWS else {},indent=2))
+    if os.environ.get('TRELLIS_TORCH_PLAN'):
+        # TRELLIS_TORCH_PLAN=default returns to the GPU's standard plan and forgets the saved choice.
+        settings=json.loads(config.read_text(encoding='utf-8-sig'))
+        if os.environ['TRELLIS_TORCH_PLAN']=='default':settings.pop('torch_plan',None)
+        else:settings['torch_plan']=plan_id
+        config.write_text(json.dumps(settings,indent=2))
     if not skip_rig:install_rig(manifest,distribution)
     verify(rig=False)
     record_workshop()

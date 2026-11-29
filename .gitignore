@@ -454,6 +454,7 @@
 !/tests/unimate_installer.py
 !/tests/setup_download_tls.py
 !/tests/setup_rig_profile.py
+!/tests/setup_torch_plan.py
 !/tests/unimate_windows.ps1
 
 !/gpu_runtime.py

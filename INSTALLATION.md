@@ -280,6 +280,8 @@ The installer downloads a checksum-verified uv and a private Python 3.11, instal
 
 On Windows, the GPU chosen in Setup (or a `CUDA_VISIBLE_DEVICES=GPU-...` pin) is also used for `nvidia-smi`, and Studio passes it to UniRig in WSL through `WSLENV`, so rigging stays on the same card. This covers UniRig only: the optional UniMate animation install still requires exactly one NVIDIA GPU visible to Windows and WSL2.
 
+**Newer PyTorch (experimental, Linux):** set `TRELLIS_TORCH_PLAN=torch213-cu130-linux` before installing to use PyTorch 2.13 with CUDA 13.0. It needs NVIDIA driver 580 or newer, the CUDA 13 toolkit (`CUDA_HOME=/usr/local/cuda-13.x`), and a GPU with CUDA capability 7.5, 8.6, 8.9 or 12.0. On distributions with glibc 2.41 or newer, such as Ubuntu 26.04, the CUDA 12.8 headers do not compile, so use this plan there. The choice is saved in `config/runtime.json`. To go back, run the installer again with `TRELLIS_TORCH_PLAN=default` (and a CUDA 12.8 toolkit). This plan builds its patched copies of CuMesh, FlexGEMM and O-Voxel under `.build/torch213-cu130-linux/`, so the engine source and the default plan's build cache are not modified.
+
 ### Starting and stopping
 
 Run `./start-studio.sh [--no-browser]` to start and `./stop-studio.sh` to stop. Stop never interrupts a running generation or export; it exits with a message instead.
