@@ -23,6 +23,11 @@ def guided_install(root=ROOT):
     return any((root / marker).is_file() for marker in ('.trellis-guided-setup', '.trellis-setup-test'))
 
 
+def rig_supported(profile, root=ROOT):
+    """True when the GPU profile has a UniRig package plan (Ampere and newer)."""
+    return any(gpu.get('id') == profile and gpu.get('unirig') for gpu in load_profiles(root)['gpus'].values())
+
+
 def saved_gpu(root=ROOT):
     config = root / 'config' / 'runtime.json'
     if not guided_install(root) or not config.is_file():

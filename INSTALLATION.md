@@ -260,9 +260,11 @@ This section covers a source installation on **Ubuntu 24.04 x86_64** with an NVI
 | Item | Requirement |
 | --- | --- |
 | Driver | NVIDIA driver 570.26 or newer. |
-| CUDA | CUDA toolkit 12.4 or newer with `nvcc`, at `/usr/local/cuda` by default. Set `CUDA_HOME` if it is elsewhere. |
+| CUDA toolkit | CUDA toolkit **12.8** with `nvcc`, at `/usr/local/cuda` by default. Set `CUDA_HOME` if it is elsewhere. RTX 50-series (Blackwell, `sm_120`) needs 12.8 or a later 12.x release; earlier toolkits cannot compile for it. |
 | Tools | `git`, `curl`, a C/C++ compiler (`build-essential`), Node.js with npm, and `iproute2` (provides `ss`). |
 | Blender | Blender 5.2 LTS, on `PATH` as `blender`, or extracted to `.tools/blender/` so that `.tools/blender/blender` exists. |
+
+The driver and the toolkit are separate installs. The driver runs the GPU, and `nvidia-smi` shows its version; the "CUDA Version" in that output is the newest CUDA the driver supports, not an installed toolkit. The toolkit provides the `nvcc` compiler that builds CuMesh, FlexGEMM and O-Voxel; check it with `nvcc --version`. The default plan uses PyTorch 2.8 built for CUDA 12.8, so install toolkit 12.8 to match. Do not use a CUDA 13 toolkit with this plan: PyTorch's extension build stops when the toolkit's major version differs from the one PyTorch was built with.
 
 ### Installation
 

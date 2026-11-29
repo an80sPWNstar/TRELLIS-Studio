@@ -13,7 +13,7 @@ NPM='npm.cmd' if WINDOWS else 'npm'
 REQUIREMENTS='requirements-windows.txt' if WINDOWS else 'requirements-linux.txt'
 def venv_python(name='.venv'):
     return ROOT/name/('Scripts/python.exe' if WINDOWS else 'bin/python')
-from gpu_runtime import detect_windows_package_plan, guided_install, select_gpu
+from gpu_runtime import detect_windows_package_plan, guided_install, rig_supported, select_gpu
 
 def digest(path):
     h=hashlib.sha256()
@@ -360,7 +360,7 @@ def build_linux_extensions(uv, python, plan):
     """Linux has no prebuilt Studio wheels: compile the CUDA extensions for the selected GPU."""
     cuda_home=Path(os.environ.get('CUDA_HOME','/usr/local/cuda'))
     if not (cuda_home/'bin/nvcc').is_file():
-        raise RuntimeError(f'nvcc was not found under {cuda_home}. Install the CUDA toolkit 12.4 or newer, or set CUDA_HOME.')
+        raise RuntimeError(f'nvcc was not found under {cuda_home}. Install the CUDA toolkit 12.8 (see INSTALLATION.md), or set CUDA_HOME.')
     select_gpu(ROOT)
     capability=subprocess.check_output([str(python),'-c','import torch;print("%d.%d"%torch.cuda.get_device_capability())'],text=True,cwd=ROOT).strip()
     env=dict(os.environ,CUDA_HOME=str(cuda_home),TORCH_CUDA_ARCH_LIST=os.environ.get('TORCH_CUDA_ARCH_LIST',capability),MAX_JOBS=os.environ.get('MAX_JOBS','8'))
@@ -422,7 +422,11 @@ def main():
         if args.verify_only:verify_rig(distribution)
         else:install_rig(manifest,distribution)
         return
-    if args.verify_only:verify(not args.skip_rig and not args.workshop_only,args.workshop_only);return
+    if args.verify_only:
+        rig=not args.skip_rig and not args.workshop_only
+        # A default install skips UniRig on GPUs without a rig plan; verify the same installation.
+        if rig and not rig_supported(detect_windows_package_plan(ROOT)[0],ROOT):rig=False
+        verify(rig,args.workshop_only);return
     if not args.uv or not args.uv.is_file():raise RuntimeError('Run Install TRELLIS Studio.cmd to provision uv/Python first.')
     os.environ['UV_LINK_MODE'] = 'copy'
     if not bundled_web():
@@ -433,14 +437,18 @@ def main():
         print('WORKSHOP READY. Generation, rigging and Blender-dependent operations require their optional components.',flush=True)
         return
     if not args.accept_dinov3_license:raise RuntimeError('Read licenses/DINOv3-LICENSE.md and explicitly accept it in Install TRELLIS Studio.cmd.')
-    minimum=40 if args.skip_rig else 60
-    if shutil.disk_usage(ROOT).free<minimum*1024**3:raise RuntimeError(f'Keep at least {minimum} GiB free before installing. 80 GiB is recommended for a full setup.')
-    if not args.skip_rig or not guided_install(ROOT):
-        from studio_import import find_blender
-        if not find_blender():raise RuntimeError('Install Blender 5.2 LTS before continuing. See INSTALLATION.md.')
-    if WINDOWS and not args.skip_rig:run('wsl.exe','-d',distribution,'--exec','true',timeout=25)
     gpu_profile, plan_id, plan=detect_windows_package_plan(ROOT)
     print(f"{'Windows' if WINDOWS else 'Linux'} GPU packages: {gpu_profile} / {plan_id}",flush=True)
+    skip_rig=args.skip_rig
+    if not skip_rig and not rig_supported(gpu_profile,ROOT):
+        skip_rig=True
+        print(f'UniRig rigging is not available for the {gpu_profile} GPU profile (it needs an RTX 30-series or newer GPU). Skipping the rig step; generation will be ready when Setup finishes.',flush=True)
+    minimum=40 if skip_rig else 60
+    if shutil.disk_usage(ROOT).free<minimum*1024**3:raise RuntimeError(f'Keep at least {minimum} GiB free before installing. 80 GiB is recommended for a full setup.')
+    if not skip_rig or not guided_install(ROOT):
+        from studio_import import find_blender
+        if not find_blender():raise RuntimeError('Install Blender 5.2 LTS before continuing. See INSTALLATION.md.')
+    if WINDOWS and not skip_rig:run('wsl.exe','-d',distribution,'--exec','true',timeout=25)
     source('engine',manifest['sources']['engine'])
     python=ensure_venvs(args.uv)
     install_native_packages(args.uv,python,plan)
@@ -450,10 +458,10 @@ def main():
     download_assets(manifest,{'generation','animations'})
     config=ROOT/'config/runtime.json';config.parent.mkdir(exist_ok=True)
     if not config.exists():config.write_text(json.dumps(dict(wsl_distribution=distribution) if WINDOWS else {},indent=2))
-    if not args.skip_rig:install_rig(manifest,distribution)
+    if not skip_rig:install_rig(manifest,distribution)
     verify(rig=False)
     record_workshop()
-    print('INSTALLATION COMPLETE. Open TRELLIS.cmd launches Studio and MCP.',flush=True)
+    print('INSTALLATION COMPLETE. Open TRELLIS.cmd launches Studio and MCP.' if not skip_rig or args.skip_rig else 'INSTALLATION COMPLETE. Generation is ready; rigging was skipped because this GPU does not support UniRig. Open TRELLIS.cmd launches Studio and MCP.',flush=True)
 
 if __name__=='__main__':
     try:main()
