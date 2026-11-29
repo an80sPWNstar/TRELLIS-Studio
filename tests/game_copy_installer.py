@@ -41,7 +41,7 @@ class InstallerTests(TestCase):
                 setup.install_workshop(root / 'uv.exe')
             args = list(run.call_args_list[0].args)
             self.assertEqual(args.count('pymeshlab==2025.7.post1'), 1)
-            self.assertIn('numpy==2.2.6', args)
+            self.assertIn('numpy==2.4.6', args)
             self.assertFalse(any('torch' in str(value).lower() or 'cuda' in str(value).lower() for value in args))
             verify.assert_called_once_with(rig=False, workshop_only=True)
             self.assertEqual(personal.read_bytes(), b'{"fixture":"preserve"}')
