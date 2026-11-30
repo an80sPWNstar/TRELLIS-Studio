@@ -71,7 +71,8 @@ def windows_package_plan(capability, driver, root=ROOT):
     plan_id = os.environ.get('TRELLIS_TORCH_PLAN') or saved_torch_plan(root) or gpu.get(system)
     if plan_id == 'default':
         plan_id = gpu.get(system)
-    if not gpu or not plan_id:
+    # A GPU with no standard plan on this OS (Pascal) gets Workshop, whatever plan is named or saved.
+    if not gpu or not gpu.get(system) or not plan_id:
         raise RuntimeError(f'No {system.capitalize()} GPU package plan for CUDA capability {capability}. Workshop is available.')
     plan = manifest[system].get(plan_id)
     if plan is None:

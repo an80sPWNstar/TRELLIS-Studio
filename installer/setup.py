@@ -240,8 +240,9 @@ def reset_venv_for_plan(plan_id,standard_plan):
     if built!=plan_id:
         print(f'Rebuilding the Python environment: it was built for {built}, this install uses {plan_id}.',flush=True)
         # Move it aside before deleting: a delete that fails partway must never leave a .venv that has lost its marker.
-        stale=ROOT/'.venv-replaced';shutil.rmtree(stale,ignore_errors=True)
-        venv.rename(stale);shutil.rmtree(stale,ignore_errors=True)
+        # A fresh folder for each switch, so nothing already in the install folder is ever deleted.
+        stale=Path(tempfile.mkdtemp(prefix='.venv-replaced-',dir=ROOT))
+        venv.rename(stale/'.venv');shutil.rmtree(stale,ignore_errors=True)
 
 
 def record_venv_plan(plan_id):

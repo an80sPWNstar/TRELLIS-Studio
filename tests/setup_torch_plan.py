@@ -116,8 +116,24 @@ class PlanSelectionTests(TestCase):
 
     def test_new_plan_refuses_pascal(self):
         os.environ['TRELLIS_TORCH_PLAN'] = NEW_PLAN
-        with self.assertRaisesRegex(RuntimeError, 'does not support CUDA capability 6.1'):
+        with self.assertRaisesRegex(RuntimeError, 'No Linux GPU package plan for CUDA capability 6.1'):
             self.select('6.1', '580.95')
+
+    def test_named_standard_plan_cannot_bypass_pascal_refusal(self):
+        os.environ['TRELLIS_TORCH_PLAN'] = 'torch28-cu128-linux'
+        with self.assertRaisesRegex(RuntimeError, 'No Linux GPU package plan for CUDA capability 6.1'):
+            self.select('6.1', '580.95')
+
+    def test_saved_standard_plan_cannot_bypass_pascal_refusal(self):
+        (self.root / 'config').mkdir()
+        (self.root / 'config/runtime.json').write_text(json.dumps({'torch_plan': 'torch28-cu128-linux'}), encoding='utf-8')
+        with self.assertRaisesRegex(RuntimeError, 'No Linux GPU package plan for CUDA capability 6.1'):
+            self.select('6.1', '580.95')
+
+    def test_named_windows_plan_cannot_bypass_pascal_refusal(self):
+        os.environ['TRELLIS_TORCH_PLAN'] = 'torch28-cu128'
+        with patch.object(gpu_runtime.os, 'name', 'nt'), self.assertRaisesRegex(RuntimeError, 'No Windows GPU package plan for CUDA capability 6.1'):
+            gpu_runtime.windows_package_plan('6.1', '580.95', self.root)
 
     def test_unlisted_capability_raises_clear_error(self):
         os.environ['TRELLIS_TORCH_PLAN'] = NEW_PLAN
@@ -334,6 +350,21 @@ class VenvPlanTests(TestCase):
         self.make_venv()
         self.reset(NEW_PLAN, DEFAULT_PLAN_ID)
         self.assertFalse(self.venv.exists())
+
+    def test_existing_venv_replaced_folder_survives_switch(self):
+        replaced = self.root / '.venv-replaced'
+        replaced.mkdir()
+        (replaced / 'keep.txt').write_text('keep', encoding='utf-8')
+        self.make_venv(NEW_PLAN)
+        self.reset(DEFAULT_PLAN_ID, DEFAULT_PLAN_ID)
+        self.assertFalse(self.venv.exists())
+        self.assertEqual((replaced / 'keep.txt').read_text(encoding='utf-8'), 'keep')
+
+    def test_switch_leaves_no_temporary_folder(self):
+        self.make_venv(NEW_PLAN)
+        self.reset(DEFAULT_PLAN_ID, DEFAULT_PLAN_ID)
+        leftovers = [entry.name for entry in self.root.iterdir() if entry.name.startswith('.venv-replaced-')]
+        self.assertEqual(leftovers, [])
 
     def test_mcp_venv_survives_rebuild(self):
         mcp = self.root / '.mcp-venv'
