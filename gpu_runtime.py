@@ -23,6 +23,11 @@ def guided_install(root=ROOT):
     return any((root / marker).is_file() for marker in ('.trellis-guided-setup', '.trellis-setup-test'))
 
 
+def rig_supported(profile, root=ROOT):
+    """True when the GPU profile has a UniRig package plan (Ampere and newer)."""
+    return any(gpu.get('id') == profile and gpu.get('unirig') for gpu in load_profiles(root)['gpus'].values())
+
+
 def saved_gpu(root=ROOT):
     config = root / 'config' / 'runtime.json'
     if not guided_install(root) or not config.is_file():
@@ -43,30 +48,40 @@ def select_gpu(root=ROOT):
 def windows_package_plan(capability, driver, root=ROOT):
     """Resolve the pinned Windows plan before downloading the engine or packages."""
     manifest = load_profiles(root)
+    system = 'windows' if os.name == 'nt' else 'linux'
     gpu = manifest['gpus'].get(capability, {})
-    plan_id = gpu.get('windows')
+    plan_id = gpu.get(system)
     if not plan_id:
-        raise RuntimeError(f'No Windows GPU package plan for CUDA capability {capability}. Workshop is available.')
-    plan = manifest['windows'][plan_id]
-    if not re.fullmatch(r'\d+\.\d+', driver) or tuple(map(int, driver.split('.'))) < tuple(map(int, plan['driver_min'].split('.'))):
-        raise RuntimeError(f"Update the Windows NVIDIA driver to {plan['driver_min']} or newer for {plan_id}.")
+        raise RuntimeError(f'No {system.capitalize()} GPU package plan for CUDA capability {capability}. Workshop is available.')
+    plan = manifest[system][plan_id]
+    if not re.fullmatch(r'\d+\.\d+(\.\d+)?', driver) or tuple(map(int, driver.split('.')[:2])) < tuple(map(int, plan['driver_min'].split('.'))):
+        raise RuntimeError(f"Update the {system.capitalize()} NVIDIA driver to {plan['driver_min']} or newer for {plan_id}.")
     return gpu['id'], plan_id, plan
 
 
 def detect_windows_package_plan(root=ROOT):
     settings = saved_gpu(root)
     uuid = settings.get('gpu_uuid')
-    native_smi = Path(os.environ.get('SystemRoot', 'C:/Windows')) / 'System32' / 'nvidia-smi.exe'
-    smi = str(native_smi) if native_smi.is_file() else shutil.which('nvidia-smi.exe')
+    if os.name == 'nt':
+        native_smi = Path(os.environ.get('SystemRoot', 'C:/Windows')) / 'System32' / 'nvidia-smi.exe'
+        smi = str(native_smi) if native_smi.is_file() else shutil.which('nvidia-smi.exe')
+    else:
+        smi = shutil.which('nvidia-smi')
     if not smi:
         raise RuntimeError('The NVIDIA driver utility (nvidia-smi) was not found.')
     command = [smi, '--query-gpu=uuid,driver_version,compute_cap', '--format=csv,noheader,nounits']
+    visible = os.environ.get('CUDA_VISIBLE_DEVICES', '').split(',')[0].strip()
     if uuid:
         command.append(f'--id={uuid}')
+    elif os.name != 'nt' and visible:
+        # Multi-GPU Linux hosts pin the card by UUID; CUDA and nvidia-smi index orders differ.
+        if not (visible.startswith('GPU-') or (visible.isdigit() and os.environ.get('CUDA_DEVICE_ORDER') == 'PCI_BUS_ID')):
+            raise RuntimeError('Select the GPU by UUID: CUDA_VISIBLE_DEVICES=GPU-... (see nvidia-smi -L).')
+        command.append(f'--id={visible}')
     try:
         output = subprocess.check_output(command, text=True, timeout=8, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except subprocess.SubprocessError as error:
-        raise RuntimeError('The Windows NVIDIA driver could not query the selected GPU.') from error
+        raise RuntimeError(f"The {'Windows' if os.name == 'nt' else 'Linux'} NVIDIA driver could not query the selected GPU.") from error
     rows = [tuple(field.strip() for field in row) for row in csv.reader(output.splitlines()) if len(row) == 3]
     if not rows:
         raise RuntimeError('The selected NVIDIA GPU is unavailable. Run Setup again.')

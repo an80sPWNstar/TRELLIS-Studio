@@ -1,4 +1,4 @@
-"""Resumable Windows installation. Uses only the standard library until venvs exist."""
+"""Resumable Windows and Linux installation. Uses only the standard library until venvs exist."""
 from pathlib import Path,PurePosixPath
 import argparse,hashlib,json,os,platform,shutil,subprocess,sys,tempfile,time,urllib.request,zipfile
 import ssl
@@ -8,7 +8,12 @@ from urllib.parse import urlsplit
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 MANIFEST=ROOT/'installer/manifest.json'
-from gpu_runtime import detect_windows_package_plan, guided_install
+WINDOWS=os.name=='nt'
+NPM='npm.cmd' if WINDOWS else 'npm'
+REQUIREMENTS='requirements-windows.txt' if WINDOWS else 'requirements-linux.txt'
+def venv_python(name='.venv'):
+    return ROOT/name/('Scripts/python.exe' if WINDOWS else 'bin/python')
+from gpu_runtime import detect_windows_package_plan, guided_install, rig_supported, select_gpu
 
 def digest(path):
     h=hashlib.sha256()
@@ -217,18 +222,18 @@ def bundled_web():
 
 
 def ensure_web():
-    if not bundled_web():run('npm.cmd','ci','--omit=dev','--ignore-scripts')
+    if not bundled_web():run(NPM,'ci','--omit=dev','--ignore-scripts')
 
 
 def ensure_venvs(uv):
     for environment in ('.venv','.mcp-venv'):
         target=ROOT/environment
-        if not (target/'Scripts/python.exe').exists():run(uv,'venv','--python','3.11',target)
-    return ROOT/'.venv/Scripts/python.exe'
+        if not venv_python(environment).exists():run(uv,'venv','--python','3.11',target)
+    return venv_python()
 
 
 def record_workshop():
-    paths=('installer/setup.py','requirements-windows.txt','requirements-mcp-lock.txt')
+    paths=('installer/setup.py',REQUIREMENTS,'requirements-mcp-lock.txt')
     record={path:digest(ROOT/path) for path in paths}
     target=ROOT/'.studio-workshop-ready'
     stage=target.with_suffix('.pending')
@@ -240,12 +245,12 @@ def install_workshop(uv):
     # CPU projection/reduction work without the generation models or CUDA.
     # PyMeshLab is fetched from its published wheel, not bundled in Setup.
     names=set('annotated-doc annotated-types anyio click colorama fastapi h11 idna numpy opencv-python-headless opentelemetry-api pillow psutil pydantic pydantic_core pymeshlab python-multipart scipy starlette trimesh typing-inspection typing_extensions uvicorn'.split())
-    requirements=[line.strip() for line in (ROOT/'requirements-windows.txt').read_text().splitlines()
+    requirements=[line.strip() for line in (ROOT/REQUIREMENTS).read_text().splitlines()
                   if line.partition('==')[0].strip() in names]
-    if len(requirements)!=len(names):raise RuntimeError('Workshop dependency list does not match the Windows lock.')
+    if len(requirements)!=len(names):raise RuntimeError(f"Workshop dependency list does not match the {'Windows' if WINDOWS else 'Linux'} lock.")
     python=ensure_venvs(uv)
     run(uv,'pip','install','--python',python,*requirements)
-    run(uv,'pip','install','--python',ROOT/'.mcp-venv/Scripts/python.exe','-r',ROOT/'requirements-mcp-lock.txt')
+    run(uv,'pip','install','--python',venv_python('.mcp-venv'),'-r',ROOT/'requirements-mcp-lock.txt')
     ensure_web()
     verify(rig=False,workshop_only=True)
     record_workshop()
@@ -277,7 +282,7 @@ else:
 
 
 def verify_rig(distribution):
-    python=ROOT/'.venv/Scripts/python.exe'
+    python=venv_python()
     check=(
         "from studio_import import find_blender; from retarget_catalogue import ANIMATIONS, ROOT; "
         "assert find_blender(),'Configure Blender before installing UniRig'; "
@@ -289,6 +294,8 @@ def verify_rig(distribution):
 
 
 def run_wsl_script(distribution, relative_path, *arguments, timeout=None):
+    if not WINDOWS:
+        return run('bash',ROOT/relative_path,*arguments,timeout=timeout)
     command=['wsl.exe','-d',distribution,'--exec']
     linux=subprocess.check_output(
         [*command,'wslpath','-a','-u',str(ROOT/relative_path)], text=True, timeout=25,
@@ -312,7 +319,7 @@ def install_rig(manifest, distribution):
     if guided_install(ROOT):
         run_wsl_script(distribution,'installer/install_unirig.sh','--check-profile',timeout=35)
     else:
-        run('wsl.exe','-d',distribution,'--exec','true',timeout=25)
+        if WINDOWS:run('wsl.exe','-d',distribution,'--exec','true',timeout=25)
     if guided_install(ROOT):
         run_wsl_script(distribution,'installer/install_unirig.sh','--packages-only',timeout=3600)
     source('unirig',manifest['sources']['unirig'])
@@ -323,10 +330,10 @@ def install_rig(manifest, distribution):
 
 
 def verify(rig=True,workshop_only=False):
-    python=ROOT/'.venv/Scripts/python.exe'
+    python=venv_python()
     run(python,'-c',"import cv2,fastapi,uvicorn,numpy,psutil,scipy,trimesh; from PIL import Image; from studio_rest import install; from retarget_catalogue import ANIMATIONS, BY_ID; assert callable(cv2.QRCodeEncoder_create); assert len(ANIMATIONS)==len(BY_ID)==84; print('Workshop libraries, QR encoder and animation catalogue ready')")
     run(python,'-c',GAME_COPY_CHECK,label='Checking CPU game-copy reduction...')
-    run(ROOT/'.mcp-venv/Scripts/python.exe','-c','from mcp.server import MCPServer;import httpx;print("MCP ready")')
+    run(venv_python('.mcp-venv'),'-c','from mcp.server import MCPServer;import httpx;print("MCP ready")')
     if not bundled_web():run('node','--check','web/studio.js')
     if workshop_only:return
     if guided_install(ROOT):
@@ -337,10 +344,50 @@ def verify(rig=True,workshop_only=False):
     if rig:verify_rig(runtime_distribution('Ubuntu-22.04'))
 
 
+def pinned_checkout(git, commit, dest):
+    """Clone once, then force the tree to the pinned commit; any other HEAD stops the install."""
+    if not (dest/'.git').is_dir():
+        partial=dest.with_name(dest.name+'.partial');shutil.rmtree(partial,ignore_errors=True)
+        run('git','clone','--filter=blob:none',git,partial);partial.rename(dest)
+    run('git','-C',dest,'checkout','--quiet','--force',commit)
+    run('git','-C',dest,'clean','-ffdxq')
+    run('git','-C',dest,'submodule','update','--init','--recursive','--force')
+    head=subprocess.check_output(['git','-C',str(dest),'rev-parse','HEAD'],text=True).strip()
+    if head!=commit:raise RuntimeError(f'{dest.name} source is at {head}, expected {commit}. Delete .build and run again.')
+
+
+def build_linux_extensions(uv, python, plan):
+    """Linux has no prebuilt Studio wheels: compile the CUDA extensions for the selected GPU."""
+    cuda_home=Path(os.environ.get('CUDA_HOME','/usr/local/cuda'))
+    if not (cuda_home/'bin/nvcc').is_file():
+        raise RuntimeError(f'nvcc was not found under {cuda_home}. Install the CUDA toolkit 12.8 (see INSTALLATION.md), or set CUDA_HOME.')
+    select_gpu(ROOT)
+    capability=subprocess.check_output([str(python),'-c','import torch;print("%d.%d"%torch.cuda.get_device_capability())'],text=True,cwd=ROOT).strip()
+    env=dict(os.environ,CUDA_HOME=str(cuda_home),TORCH_CUDA_ARCH_LIST=os.environ.get('TORCH_CUDA_ARCH_LIST',capability),MAX_JOBS=os.environ.get('MAX_JOBS','8'))
+    env['PATH']=str(cuda_home/'bin')+os.pathsep+env.get('PATH','')
+    build=ROOT/'.build';build.mkdir(exist_ok=True)
+    for extension in plan['build_extensions']:
+        if 'path' in extension:
+            source_dir=ROOT/extension['path']
+            # The engine archive has no git submodules: restore them from their pinned commits.
+            for vendored in extension.get('vendor',[]):
+                cache=build/vendored['name'];pinned_checkout(vendored['git'],vendored['commit'],cache)
+                target=source_dir/vendored['path'];shutil.rmtree(target,ignore_errors=True)
+                shutil.copytree(cache,target,ignore=shutil.ignore_patterns('.git'))
+        else:
+            source_dir=build/extension['name'];pinned_checkout(extension['git'],extension['commit'],source_dir)
+        print(f"Building {extension['name']} for CUDA {env['TORCH_CUDA_ARCH_LIST']}...",flush=True)
+        run(uv,'pip','install','--python',python,'--no-build-isolation','--no-deps','--reinstall-package',extension['name'],source_dir,env=env)
+
+
 def install_native_packages(uv, python, plan):
     run(uv,'pip','install','--python',python,'--only-binary',':all:',
         *plan['packages'],'--index-url',plan['index_url'])
-    run(uv,'pip','install','--python',python,'-r',ROOT/'requirements-windows.txt')
+    run(uv,'pip','install','--python',python,'-r',ROOT/REQUIREMENTS)
+    if not WINDOWS:
+        run(uv,'pip','install','--python',python,'setuptools==78.1.0','wheel==0.48.0','ninja==1.13.2')
+        build_linux_extensions(uv,python,plan)
+        return
     wheel_paths=[ROOT/'engine/whl'/filename for filename in plan['native_wheels']]
     run(uv,'pip','install','--python',python,'--no-deps',*wheel_paths)
 
@@ -370,43 +417,51 @@ def main():
         elif not (args.skip_rig or args.workshop_only or args.rig_only):groups.add('rig')
         assets=[entry for entry in manifest['assets'] if entry['group'] in groups] if not args.workshop_only else []
         print(json.dumps(dict(sources=manifest['sources'],downloads=len(assets),download_bytes=sum(a['bytes'] for a in assets),rig='rig' in groups and not args.workshop_only,personal_data_included=False),indent=2));return
-    if os.name!='nt' or platform.machine().lower() not in ('amd64','x86_64'):raise RuntimeError('This installer targets 64-bit Windows. See INSTALLATION.md.')
+    if not (WINDOWS or sys.platform.startswith('linux')) or platform.machine().lower() not in ('amd64','x86_64'):raise RuntimeError('This installer targets 64-bit Windows or Linux. See INSTALLATION.md.')
     if args.rig_only:
         if args.verify_only:verify_rig(distribution)
         else:install_rig(manifest,distribution)
         return
-    if args.verify_only:verify(not args.skip_rig and not args.workshop_only,args.workshop_only);return
+    if args.verify_only:
+        rig=not args.skip_rig and not args.workshop_only
+        # A default install skips UniRig on GPUs without a rig plan; verify the same installation.
+        if rig and not rig_supported(detect_windows_package_plan(ROOT)[0],ROOT):rig=False
+        verify(rig,args.workshop_only);return
     if not args.uv or not args.uv.is_file():raise RuntimeError('Run Install TRELLIS Studio.cmd to provision uv/Python first.')
     os.environ['UV_LINK_MODE'] = 'copy'
     if not bundled_web():
-        for tool in ('node','npm.cmd'):
+        for tool in ('node',NPM):
             if not shutil.which(tool):raise RuntimeError('Missing prerequisite: '+tool+'. See INSTALLATION.md.')
     if args.workshop_only:
         install_workshop(args.uv)
         print('WORKSHOP READY. Generation, rigging and Blender-dependent operations require their optional components.',flush=True)
         return
     if not args.accept_dinov3_license:raise RuntimeError('Read licenses/DINOv3-LICENSE.md and explicitly accept it in Install TRELLIS Studio.cmd.')
-    minimum=40 if args.skip_rig else 60
+    gpu_profile, plan_id, plan=detect_windows_package_plan(ROOT)
+    print(f"{'Windows' if WINDOWS else 'Linux'} GPU packages: {gpu_profile} / {plan_id}",flush=True)
+    skip_rig=args.skip_rig
+    if not skip_rig and not rig_supported(gpu_profile,ROOT):
+        skip_rig=True
+        print(f'UniRig rigging is not available for the {gpu_profile} GPU profile (it needs an RTX 30-series or newer GPU). Skipping the rig step; generation will be ready when Setup finishes.',flush=True)
+    minimum=40 if skip_rig else 60
     if shutil.disk_usage(ROOT).free<minimum*1024**3:raise RuntimeError(f'Keep at least {minimum} GiB free before installing. 80 GiB is recommended for a full setup.')
-    if not args.skip_rig or not guided_install(ROOT):
+    if not skip_rig or not guided_install(ROOT):
         from studio_import import find_blender
         if not find_blender():raise RuntimeError('Install Blender 5.2 LTS before continuing. See INSTALLATION.md.')
-    if not args.skip_rig:run('wsl.exe','-d',distribution,'--exec','true',timeout=25)
-    gpu_profile, plan_id, plan=detect_windows_package_plan(ROOT)
-    print(f'Windows GPU packages: {gpu_profile} / {plan_id}',flush=True)
+    if WINDOWS and not skip_rig:run('wsl.exe','-d',distribution,'--exec','true',timeout=25)
     source('engine',manifest['sources']['engine'])
     python=ensure_venvs(args.uv)
     install_native_packages(args.uv,python,plan)
-    run(args.uv,'pip','install','--python',ROOT/'.mcp-venv/Scripts/python.exe','-r',ROOT/'requirements-mcp-lock.txt')
+    run(args.uv,'pip','install','--python',venv_python('.mcp-venv'),'-r',ROOT/'requirements-mcp-lock.txt')
     ensure_web()
     run(python,'-B',ROOT/'gpu_runtime.py',label='Checking the installed CUDA extensions before model downloads...',timeout=180)
     download_assets(manifest,{'generation','animations'})
     config=ROOT/'config/runtime.json';config.parent.mkdir(exist_ok=True)
-    if not config.exists():config.write_text(json.dumps(dict(wsl_distribution=distribution),indent=2))
-    if not args.skip_rig:install_rig(manifest,distribution)
+    if not config.exists():config.write_text(json.dumps(dict(wsl_distribution=distribution) if WINDOWS else {},indent=2))
+    if not skip_rig:install_rig(manifest,distribution)
     verify(rig=False)
     record_workshop()
-    print('INSTALLATION COMPLETE. Open TRELLIS.cmd launches Studio and MCP.',flush=True)
+    print('INSTALLATION COMPLETE. Open TRELLIS.cmd launches Studio and MCP.' if not skip_rig or args.skip_rig else 'INSTALLATION COMPLETE. Generation is ready; rigging was skipped because this GPU does not support UniRig. Open TRELLIS.cmd launches Studio and MCP.',flush=True)
 
 if __name__=='__main__':
     try:main()

@@ -31,7 +31,28 @@ else
     UNIRIG_PYG_WHEELS="https://data.pyg.org/whl/torch-2.5.0+cu124.html"
     UNIRIG_PYTHON="python"
     unset UNIRIG_PREBUILT_BLACKWELL
-    unset _studio_unirig
+    # Torch 2.5/cu124 has no Blackwell kernels: source installs on compute 12.0 use the Blackwell profile.
+    _studio_smi=/usr/lib/wsl/lib/nvidia-smi
+    [ -x "$_studio_smi" ] || _studio_smi="$(command -v nvidia-smi || true)"
+    _studio_gpu="${CUDA_VISIBLE_DEVICES:-}"; _studio_gpu="${_studio_gpu%%,*}"
+    _studio_cc=""
+    if [ -n "$_studio_smi" ]; then
+        # Query the selected card: a UUID, or an index only when CUDA uses PCI order like nvidia-smi.
+        if [[ "$_studio_gpu" == GPU-* ]] || { [[ "$_studio_gpu" =~ ^[0-9]+$ ]] && [ "${CUDA_DEVICE_ORDER:-}" = PCI_BUS_ID ]; }; then
+            _studio_cc="$("$_studio_smi" --query-gpu=compute_cap --format=csv,noheader --id="$_studio_gpu" 2>/dev/null | head -1 || true)"
+        elif [ -z "$_studio_gpu" ]; then
+            _studio_cc="$("$_studio_smi" --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 || true)"
+        fi
+    fi
+    if [ "${_studio_cc//[[:space:]]/}" = 12.0 ]; then
+        # Never share an environment with the cu124 profile, even under TRELLIS_UNIRIG_ENV.
+        export UNIRIG_ENV="$UNIRIG_ENV-blackwell"
+        export UNIRIG_PROFILE=torch28-cu128-blackwell UNIRIG_COMPUTE_CAP=12.0 UNIRIG_PREBUILT_BLACKWELL=1
+        UNIRIG_REQUIREMENTS="$_studio_root/installer/requirements-unirig-blackwell.txt"
+        UNIRIG_TORCH_INDEX="https://download.pytorch.org/whl/cu128"
+        UNIRIG_PYG_WHEELS="https://data.pyg.org/whl/torch-2.8.0+cu128.html"
+    fi
+    unset _studio_unirig _studio_smi _studio_gpu _studio_cc
 fi
 unset _studio_root
 export PATH="$UNIRIG_ENV/venv/bin:$UNIRIG_ENV/tools:$PATH"
