@@ -45,6 +45,17 @@ def select_gpu(root=ROOT):
         os.environ['CUDA_VISIBLE_DEVICES'] = uuid
 
 
+def forward_gpu_to_wsl():
+    """WSL children only see Windows variables named in WSLENV; forward a GPU UUID pin."""
+    # Only a UUID names the same card on both sides; Windows and WSL may number devices differently.
+    if os.name != 'nt' or not re.fullmatch(r'GPU-[a-fA-F0-9-]{36}', os.environ.get('CUDA_VISIBLE_DEVICES', '').split(',')[0].strip()):
+        return
+    names = ['CUDA_VISIBLE_DEVICES'] + (['CUDA_DEVICE_ORDER'] if os.environ.get('CUDA_DEVICE_ORDER', '').strip() else [])
+    entries = [entry for entry in os.environ.get('WSLENV', '').split(':') if entry]
+    present = {entry.split('/')[0] for entry in entries}
+    os.environ['WSLENV'] = ':'.join(entries + [name for name in names if name not in present])
+
+
 def windows_package_plan(capability, driver, root=ROOT):
     """Resolve the pinned Windows plan before downloading the engine or packages."""
     manifest = load_profiles(root)
@@ -77,6 +88,8 @@ def detect_windows_package_plan(root=ROOT):
         # Multi-GPU Linux hosts pin the card by UUID; CUDA and nvidia-smi index orders differ.
         if not (visible.startswith('GPU-') or (visible.isdigit() and os.environ.get('CUDA_DEVICE_ORDER') == 'PCI_BUS_ID')):
             raise RuntimeError('Select the GPU by UUID: CUDA_VISIBLE_DEVICES=GPU-... (see nvidia-smi -L).')
+        command.append(f'--id={visible}')
+    elif os.name == 'nt' and re.fullmatch(r'GPU-[a-fA-F0-9-]{36}', visible):
         command.append(f'--id={visible}')
     try:
         output = subprocess.check_output(command, text=True, timeout=8, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))

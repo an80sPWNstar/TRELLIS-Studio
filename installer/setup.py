@@ -13,7 +13,7 @@ NPM='npm.cmd' if WINDOWS else 'npm'
 REQUIREMENTS='requirements-windows.txt' if WINDOWS else 'requirements-linux.txt'
 def venv_python(name='.venv'):
     return ROOT/name/('Scripts/python.exe' if WINDOWS else 'bin/python')
-from gpu_runtime import detect_windows_package_plan, guided_install, rig_supported, select_gpu
+from gpu_runtime import detect_windows_package_plan, forward_gpu_to_wsl, guided_install, rig_supported, select_gpu
 
 def digest(path):
     h=hashlib.sha256()
@@ -411,6 +411,9 @@ def main():
         verify_animation_sources(manifest)
         return
     distribution=runtime_distribution(args.wsl_distribution)
+    try:select_gpu(ROOT)
+    except (RuntimeError,ValueError,TypeError):pass  # Repair must still run; detect_windows_package_plan reports a bad saved card.
+    forward_gpu_to_wsl()
     if args.plan:
         groups = {'rig','animations'} if args.rig_only else {'generation','animations'}
         if args.animations_only:groups={'animations'}

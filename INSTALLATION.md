@@ -278,6 +278,8 @@ The installer downloads a checksum-verified uv and a private Python 3.11, instal
 
 **Multi-GPU machines:** CUDA and `nvidia-smi` number cards differently, so select the card by UUID, not index. `nvidia-smi -L` lists the UUIDs. Then prefix install and start with `CUDA_VISIBLE_DEVICES=GPU-xxxxxxxx-...`. Index values are refused unless `CUDA_DEVICE_ORDER=PCI_BUS_ID` is also set.
 
+On Windows, the GPU chosen in Setup (or a `CUDA_VISIBLE_DEVICES=GPU-...` pin) is also used for `nvidia-smi`, and Studio passes it to UniRig in WSL through `WSLENV`, so rigging stays on the same card. This covers UniRig only: the optional UniMate animation install still requires exactly one NVIDIA GPU visible to Windows and WSL2.
+
 ### Starting and stopping
 
 Run `./start-studio.sh [--no-browser]` to start and `./stop-studio.sh` to stop. Stop never interrupts a running generation or export; it exits with a message instead.

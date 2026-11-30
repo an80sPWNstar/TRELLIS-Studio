@@ -26,7 +26,7 @@ from generation_profiles import (COMFY_INPUT_FILES, COMFY_PROFILES, STANDALONE_P
                                  DETAIL_STUDY, DENSE_MASTER_DESCRIPTION, PROPS_PROFILE, STARTUP_PROFILE, ProfileStore,
                                  builtin_profiles, workflow_descriptor)
 from native_workflow_options import geometry_backend as workflow_geometry, settings as workflow_settings, summary as workflow_summary
-from gpu_runtime import guided_install
+from gpu_runtime import forward_gpu_to_wsl, guided_install, select_gpu
 from studio_import import FORMATS, MAX_BYTES, find_blender, validate_glb, copy_version
 from animation_edits import recover as recover_animation
 from glb_data import media as model_media
@@ -58,12 +58,17 @@ REFERENCE_FILES = tuple(VIEW_FILES.values())
 _bundle = ROOT/'bundled-web.json'
 SOURCE_REVISION=(json.loads(_bundle.read_text(encoding='utf-8'))['source_revision'] if _bundle.is_file()
                  else hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
+# Windows: apply the guided install's saved card here too, so WSL children (UniRig, animation) inherit the pin.
+if os.name=='nt':
+    try:select_gpu(ROOT)
+    except (RuntimeError,ValueError,TypeError) as error:print(f'GPU pin not applied: {error}',flush=True)
+forward_gpu_to_wsl()
 def gpu_description():
     try:
         visible=os.environ.get('CUDA_VISIBLE_DEVICES','').split(',')[0].strip()
-        # Linux multi-GPU hosts pin a card (UUID, or index in PCI order); nvidia-smi ignores CUDA_VISIBLE_DEVICES, so name it.
+        # nvidia-smi ignores CUDA_VISIBLE_DEVICES, so name the card: UUID pins on Linux and Windows, PCI-order index pins on Linux only.
         by_index=visible.isdigit() and os.environ.get('CUDA_DEVICE_ORDER')=='PCI_BUS_ID'
-        pinned=[f'--id={visible}'] if os.name!='nt' and (visible.startswith('GPU-') or by_index) else []
+        pinned=[f'--id={visible}'] if visible.startswith('GPU-') or (os.name!='nt' and by_index) else []
         value=subprocess.check_output(['nvidia-smi','--query-gpu=name,memory.total','--format=csv,noheader,nounits',*pinned],text=True,timeout=5,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)).splitlines()[0]
         name,memory=value.rsplit(',',1)
         return f'{name.strip()} · {round(float(memory)/1024,1):g} GB'
