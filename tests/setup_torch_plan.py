@@ -2,12 +2,14 @@
 from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase, main
 from unittest.mock import MagicMock, patch
 import importlib.util
 import io
 import json
 import os
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('studio_setup', ROOT / 'installer/setup.py')
@@ -19,12 +21,13 @@ NEW_PLAN = 'torch213-cu130-linux'
 DEFAULT_PLAN_ID = 'torch28-cu128-linux'
 ENGINE_SETUP = (
     b"from setuptools import setup\n"
+    b"import os\n"
     b"flags = [\n"
     b"    '-std=c++17',\n"
     b"    '-gencode=arch=compute_61,code=sm_61',\n"
     b"    '-gencode=arch=compute_75,code=sm_75',\n"
     b"]\n"
-    b"arch_list = '6.1;7.5;8.6'\n"
+    b"os.environ['TORCH_CUDA_ARCH_LIST'] = '6.1;7.5;8.6;8.9;9.0'\n"
 )
 CHECKOUT_SETUP = (
     b"from setuptools import setup\n"
@@ -97,6 +100,12 @@ class PlanSelectionTests(TestCase):
         (self.root / 'config/runtime.json').write_text(json.dumps({'torch_plan': NEW_PLAN}), encoding='utf-8')
         self.assertEqual(self.select()[1], NEW_PLAN)
 
+    def test_environment_overrides_saved_plan(self):
+        (self.root / 'config').mkdir()
+        (self.root / 'config/runtime.json').write_text(json.dumps({'torch_plan': NEW_PLAN}), encoding='utf-8')
+        os.environ['TRELLIS_TORCH_PLAN'] = 'default'
+        self.assertEqual(self.select()[1], DEFAULT_PLAN_ID)
+
     def test_unknown_plan_raises(self):
         os.environ['TRELLIS_TORCH_PLAN'] = 'torch999-linux'
         with self.assertRaisesRegex(RuntimeError, 'Unknown'):
@@ -140,6 +149,7 @@ class PerPlanBuildTests(TestCase):
         self.assertNotIn('compute_61', o_voxel)
         self.assertIn('compute_75', o_voxel)
         self.assertNotIn("'6.1;", o_voxel)
+        self.assertIn("'7.5;8.6;8.9;9.0'", o_voxel)
         self.assertIn('c++20', (build_dir / 'cumesh/setup.py').read_text(encoding='utf-8'))
         last_source = Path(run.call_args_list[-1].args[-1])
         self.assertEqual(run.call_args_list[-1].args[-2], 'o_voxel')
@@ -156,6 +166,64 @@ class PerPlanBuildTests(TestCase):
         run = run_build(self.root, DEFAULT, DEFAULT_PLAN_ID)
         self.assertEqual(self.engine_setup(), ENGINE_SETUP)
         self.assertEqual(Path(run.call_args_list[-1].args[-1]).resolve(), (self.root / 'engine/o-voxel').resolve())
+
+
+class SavedPlanTests(TestCase):
+    def run_saved_plan(self, plan_id, environment, initial_config=None):
+        """Run setup.main() with the saved-plan step real and every external step mocked; return the saved runtime.json."""
+        with TemporaryDirectory(prefix='saved-plan-setup-') as directory:
+            root = Path(directory)
+            (root / 'installer').mkdir()
+            (root / 'installer/gpu-runtime-profiles.json').write_bytes((ROOT / 'installer/gpu-runtime-profiles.json').read_bytes())
+            if initial_config is not None:
+                (root / 'config').mkdir()
+                (root / 'config/runtime.json').write_text(json.dumps(initial_config), encoding='utf-8')
+            uv = root / 'uv'
+            uv.write_bytes(b'')
+            mocks = {
+                'detect_windows_package_plan': MagicMock(return_value=('blackwell', plan_id, {})),
+                'source': MagicMock(),
+                'ensure_venvs': MagicMock(return_value=root / 'python'),
+                'install_native_packages': MagicMock(),
+                'run': MagicMock(),
+                'ensure_web': MagicMock(),
+                'download_assets': MagicMock(),
+                'verify': MagicMock(),
+                'record_workshop': MagicMock(),
+                'install_rig': MagicMock(),
+                'bundled_web': MagicMock(return_value=True),
+            }
+            for name in ('select_gpu', 'forward_gpu_to_wsl'):
+                if hasattr(setup, name):
+                    mocks[name] = MagicMock()
+            argv = ['setup.py', '--uv', str(uv), '--accept-dinov3-license', '--skip-rig']
+            with ExitStack() as stack:
+                stack.enter_context(patch.dict(os.environ))
+                os.environ.pop('TRELLIS_TORCH_PLAN', None)
+                stack.enter_context(patch.dict(os.environ, environment))
+                stack.enter_context(patch.dict(sys.modules, {'studio_import': SimpleNamespace(find_blender=lambda: '/blender')}))
+                stack.enter_context(patch.object(sys, 'argv', argv))
+                stack.enter_context(patch.object(setup, 'ROOT', root))
+                stack.enter_context(patch.object(setup.shutil, 'disk_usage', return_value=SimpleNamespace(free=10**15)))
+                for name, mock in mocks.items():
+                    stack.enter_context(patch.object(setup, name, mock))
+                stack.enter_context(redirect_stdout(io.StringIO()))
+                setup.main()
+            return json.loads((root / 'config/runtime.json').read_text(encoding='utf-8'))
+
+    def test_environment_plan_is_saved(self):
+        saved = self.run_saved_plan(NEW_PLAN, {'TRELLIS_TORCH_PLAN': NEW_PLAN})
+        self.assertEqual(saved['torch_plan'], NEW_PLAN)
+
+    def test_default_environment_forgets_saved_plan(self):
+        saved = self.run_saved_plan(DEFAULT_PLAN_ID, {'TRELLIS_TORCH_PLAN': 'default'}, {'torch_plan': NEW_PLAN, 'keep': 1})
+        self.assertNotIn('torch_plan', saved)
+        self.assertEqual(saved['keep'], 1)
+
+    def test_unset_environment_leaves_saved_plan_alone(self):
+        initial = {'torch_plan': NEW_PLAN}
+        saved = self.run_saved_plan(NEW_PLAN, {}, initial)
+        self.assertEqual(saved, initial)
 
 
 if __name__ == '__main__':
