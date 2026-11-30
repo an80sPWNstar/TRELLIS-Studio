@@ -366,6 +366,14 @@ class VenvPlanTests(TestCase):
         leftovers = [entry.name for entry in self.root.iterdir() if entry.name.startswith('.venv-replaced-')]
         self.assertEqual(leftovers, [])
 
+    def test_failed_move_leaves_venv_and_no_temporary_folder(self):
+        self.make_venv(NEW_PLAN)
+        with patch.object(setup.Path, 'rename', side_effect=OSError('in use')), self.assertRaisesRegex(OSError, 'in use'):
+            self.reset(DEFAULT_PLAN_ID, DEFAULT_PLAN_ID)
+        self.assertTrue((self.venv / 'trellis-package-plan').is_file())
+        leftovers = [entry.name for entry in self.root.iterdir() if entry.name.startswith('.venv-replaced-')]
+        self.assertEqual(leftovers, [])
+
     def test_mcp_venv_survives_rebuild(self):
         mcp = self.root / '.mcp-venv'
         mcp.mkdir()
