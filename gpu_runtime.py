@@ -75,6 +75,9 @@ def windows_package_plan(capability, driver, root=ROOT):
         raise RuntimeError(f'No {system.capitalize()} GPU package plan for CUDA capability {capability}. Workshop is available.')
     plan = manifest[system].get(plan_id)
     if plan is None:
+        other = 'linux' if system == 'windows' else 'windows'
+        if plan_id in manifest.get(other, {}):
+            raise RuntimeError(f'{plan_id} is a {other.capitalize()} package plan; it is not available on {system.capitalize()}. Set TRELLIS_TORCH_PLAN=default or remove torch_plan from config/runtime.json.')
         raise RuntimeError(f'Unknown {system.capitalize()} package plan {plan_id}. Check TRELLIS_TORCH_PLAN or torch_plan in config/runtime.json.')
     if 'compute_capabilities' in plan and capability not in plan['compute_capabilities']:
         raise RuntimeError(f'{plan_id} does not support CUDA capability {capability}.')

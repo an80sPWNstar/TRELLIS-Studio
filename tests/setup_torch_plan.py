@@ -126,6 +126,13 @@ class PlanSelectionTests(TestCase):
         with self.assertRaisesRegex(RuntimeError, 'Update'):
             self.select('12.0', '570.10')
 
+    def test_linux_plan_is_refused_on_windows(self):
+        os.environ['TRELLIS_TORCH_PLAN'] = NEW_PLAN
+        with patch.object(gpu_runtime.os, 'name', 'nt'), self.assertRaises(RuntimeError) as raised:
+            gpu_runtime.windows_package_plan('12.0', '580.95', self.root)
+        self.assertIn('is a Linux package plan', str(raised.exception))
+        self.assertIn('not available on Windows', str(raised.exception))
+
 
 class PerPlanBuildTests(TestCase):
     def setUp(self):
@@ -169,8 +176,12 @@ class PerPlanBuildTests(TestCase):
 
 
 class SavedPlanTests(TestCase):
-    def run_saved_plan(self, plan_id, environment, initial_config=None):
-        """Run setup.main() with the saved-plan step real and every external step mocked; return the saved runtime.json."""
+    def run_saved_plan(self, plan_id, environment, initial_config=None, install_error=None, events=None, existing_venv_marker=None):
+        """Run setup.main() with the saved-plan step real and every external step mocked; return the saved runtime.json.
+
+        events receives what the mocks saw: call order, the venv marker at install time and after main(), and any error main() raised.
+        """
+        events = {} if events is None else events
         with TemporaryDirectory(prefix='saved-plan-setup-') as directory:
             root = Path(directory)
             (root / 'installer').mkdir()
@@ -178,13 +189,31 @@ class SavedPlanTests(TestCase):
             if initial_config is not None:
                 (root / 'config').mkdir()
                 (root / 'config/runtime.json').write_text(json.dumps(initial_config), encoding='utf-8')
+            if existing_venv_marker is not None:
+                (root / '.venv').mkdir()
+                (root / '.venv/sentinel.txt').write_text('old', encoding='utf-8')
+                (root / '.venv/trellis-package-plan').write_text(existing_venv_marker + '\n', encoding='utf-8')
+            marker = root / '.venv/trellis-package-plan'
+            events['order'] = []
+
+            def ensure_venvs(uv):
+                events['order'].append('ensure_venvs')
+                events['venv_before_ensure'] = (root / '.venv').exists()
+                return root / 'python'
+
+            def install_native_packages(*args):
+                events['order'].append('install_native_packages')
+                events['marker_at_install'] = marker.read_text(encoding='utf-8') if marker.is_file() else None
+                if install_error is not None:
+                    raise install_error
+
             uv = root / 'uv'
             uv.write_bytes(b'')
             mocks = {
                 'detect_windows_package_plan': MagicMock(return_value=('blackwell', plan_id, {})),
                 'source': MagicMock(),
-                'ensure_venvs': MagicMock(return_value=root / 'python'),
-                'install_native_packages': MagicMock(),
+                'ensure_venvs': MagicMock(side_effect=ensure_venvs),
+                'install_native_packages': MagicMock(side_effect=install_native_packages),
                 'run': MagicMock(),
                 'ensure_web': MagicMock(),
                 'download_assets': MagicMock(),
@@ -208,7 +237,13 @@ class SavedPlanTests(TestCase):
                 for name, mock in mocks.items():
                     stack.enter_context(patch.object(setup, name, mock))
                 stack.enter_context(redirect_stdout(io.StringIO()))
-                setup.main()
+                try:
+                    setup.main()
+                except RuntimeError as error:
+                    if install_error is None:
+                        raise
+                    events['error'] = error
+            events['marker_after'] = marker.read_text(encoding='utf-8') if marker.is_file() else None
             return json.loads((root / 'config/runtime.json').read_text(encoding='utf-8'))
 
     def test_environment_plan_is_saved(self):
@@ -224,6 +259,124 @@ class SavedPlanTests(TestCase):
         initial = {'torch_plan': NEW_PLAN}
         saved = self.run_saved_plan(NEW_PLAN, {}, initial)
         self.assertEqual(saved, initial)
+
+    def test_failed_install_does_not_keep_new_plan_choice(self):
+        events = {}
+        saved = self.run_saved_plan(DEFAULT_PLAN_ID, {'TRELLIS_TORCH_PLAN': 'default'}, {'torch_plan': NEW_PLAN, 'keep': 1},
+                                    install_error=RuntimeError('pip failed'), events=events)
+        self.assertEqual(str(events['error']), 'pip failed')
+        self.assertNotIn('torch_plan', saved)
+        self.assertEqual(saved['keep'], 1)
+
+    def test_environment_plan_marker_is_recorded(self):
+        events = {}
+        self.run_saved_plan(NEW_PLAN, {'TRELLIS_TORCH_PLAN': NEW_PLAN}, events=events)
+        self.assertEqual(events['marker_after'], NEW_PLAN + '\n')
+
+    def test_plan_marker_is_written_before_native_install(self):
+        events = {}
+        self.run_saved_plan(NEW_PLAN, {'TRELLIS_TORCH_PLAN': NEW_PLAN}, events=events)
+        self.assertEqual(events['order'], ['ensure_venvs', 'install_native_packages'])
+        self.assertEqual(events['marker_at_install'], NEW_PLAN + '\n')
+
+    def test_venv_built_for_other_plan_is_rebuilt_before_ensure_venvs(self):
+        events = {}
+        self.run_saved_plan(NEW_PLAN, {'TRELLIS_TORCH_PLAN': NEW_PLAN}, events=events, existing_venv_marker=DEFAULT_PLAN_ID)
+        self.assertFalse(events['venv_before_ensure'])
+        self.assertEqual(events['marker_after'], NEW_PLAN + '\n')
+
+
+class VenvPlanTests(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory(prefix='venv-plan-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        root_patch = patch.object(setup, 'ROOT', self.root)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
+        self.venv = self.root / '.venv'
+
+    def make_venv(self, marker=None):
+        self.venv.mkdir()
+        (self.venv / 'sentinel.txt').write_text('keep', encoding='utf-8')
+        if marker is not None:
+            (self.venv / 'trellis-package-plan').write_text(marker + '\n', encoding='utf-8')
+
+    def reset(self, plan_id, standard_plan):
+        with redirect_stdout(io.StringIO()) as output:
+            setup.reset_venv_for_plan(plan_id, standard_plan)
+        return output.getvalue()
+
+    def test_missing_venv_is_left_alone(self):
+        self.assertEqual(self.reset(NEW_PLAN, DEFAULT_PLAN_ID), '')
+        self.assertFalse(self.venv.exists())
+
+    def test_venv_marked_for_another_plan_is_rebuilt(self):
+        self.make_venv(NEW_PLAN)
+        message = self.reset(DEFAULT_PLAN_ID, DEFAULT_PLAN_ID)
+        self.assertFalse(self.venv.exists())
+        self.assertIn(f'it was built for {NEW_PLAN}, this install uses {DEFAULT_PLAN_ID}', message)
+
+    def test_venv_marked_for_requested_plan_is_kept(self):
+        self.make_venv(NEW_PLAN)
+        self.assertEqual(self.reset(NEW_PLAN, DEFAULT_PLAN_ID), '')
+        self.assertTrue((self.venv / 'sentinel.txt').is_file())
+
+    def test_unmarked_venv_counts_as_standard_plan(self):
+        self.make_venv()
+        self.reset(DEFAULT_PLAN_ID, DEFAULT_PLAN_ID)
+        self.assertTrue((self.venv / 'sentinel.txt').is_file())
+
+    def test_unmarked_venv_is_rebuilt_for_new_plan(self):
+        self.make_venv()
+        self.reset(NEW_PLAN, DEFAULT_PLAN_ID)
+        self.assertFalse(self.venv.exists())
+
+    def test_mcp_venv_survives_rebuild(self):
+        mcp = self.root / '.mcp-venv'
+        mcp.mkdir()
+        (mcp / 'sentinel.txt').write_text('keep', encoding='utf-8')
+        self.make_venv(NEW_PLAN)
+        self.reset(DEFAULT_PLAN_ID, DEFAULT_PLAN_ID)
+        self.assertFalse(self.venv.exists())
+        self.assertTrue((mcp / 'sentinel.txt').is_file())
+
+    def test_record_writes_marker_and_creates_venv(self):
+        setup.record_venv_plan(NEW_PLAN)
+        self.assertEqual((self.venv / 'trellis-package-plan').read_text(encoding='utf-8'), NEW_PLAN + '\n')
+
+
+class NativePackageTests(TestCase):
+    def test_requirement_overrides_reach_the_requirements_install(self):
+        plan = {
+            'packages': ['torch==2.8.0'],
+            'index_url': 'https://packages.example.invalid/simple',
+            'requirement_overrides': ['triton==3.7.1'],
+            'requirements': 'requirements-linux.txt',
+        }
+        with TemporaryDirectory(prefix='native-packages-') as directory:
+            root = Path(directory)
+            run = MagicMock()
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(setup, 'ROOT', root))
+                stack.enter_context(patch.object(setup, 'WINDOWS', False))
+                stack.enter_context(patch.object(setup, 'run', run))
+                stack.enter_context(patch.object(setup, 'build_linux_extensions', MagicMock()))
+                stack.enter_context(redirect_stdout(io.StringIO()))
+                setup.install_native_packages(Path('uv'), Path('python'), plan, NEW_PLAN)
+            override_file = root / '.downloads/requirement-overrides.txt'
+            self.assertEqual(override_file.read_text(encoding='utf-8'), 'triton==3.7.1\n')
+            requirements_call = run.call_args_list[1].args
+            self.assertIn('-r', requirements_call)
+            self.assertEqual(Path(requirements_call[requirements_call.index('--overrides') + 1]), override_file)
+
+
+class AttentionTests(TestCase):
+    def test_missing_xformers_is_not_an_error(self):
+        torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True, get_device_capability=lambda: (12, 0)))
+        missing = gpu_runtime.importlib.metadata.PackageNotFoundError('xformers')
+        with patch.object(gpu_runtime.importlib.metadata, 'version', side_effect=missing):
+            self.assertIsNone(gpu_runtime.configure_attention(torch))
 
 
 if __name__ == '__main__':

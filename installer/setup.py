@@ -13,7 +13,7 @@ NPM='npm.cmd' if WINDOWS else 'npm'
 REQUIREMENTS='requirements-windows.txt' if WINDOWS else 'requirements-linux.txt'
 def venv_python(name='.venv'):
     return ROOT/name/('Scripts/python.exe' if WINDOWS else 'bin/python')
-from gpu_runtime import detect_windows_package_plan, forward_gpu_to_wsl, guided_install, rig_supported, select_gpu
+from gpu_runtime import detect_windows_package_plan, forward_gpu_to_wsl, guided_install, load_profiles, rig_supported, select_gpu
 
 def digest(path):
     h=hashlib.sha256()
@@ -230,6 +230,21 @@ def ensure_venvs(uv):
         target=ROOT/environment
         if not venv_python(environment).exists():run(uv,'venv','--python','3.11',target)
     return venv_python()
+
+
+def reset_venv_for_plan(plan_id,standard_plan):
+    """.venv records the package plan that built it; a different plan gets a fresh .venv because CUDA 12 and CUDA 13 wheels share files."""
+    venv=ROOT/'.venv';marker=venv/'trellis-package-plan'
+    if not venv.exists():return
+    built=marker.read_text(encoding='utf-8').strip() if marker.is_file() else standard_plan
+    if built!=plan_id:
+        print(f'Rebuilding the Python environment: it was built for {built}, this install uses {plan_id}.',flush=True)
+        shutil.rmtree(venv)
+
+
+def record_venv_plan(plan_id):
+    marker=ROOT/'.venv'/'trellis-package-plan';marker.parent.mkdir(parents=True,exist_ok=True)
+    marker.write_text(plan_id+'\n',encoding='utf-8')
 
 
 def record_workshop():
@@ -460,6 +475,14 @@ def main():
     if not args.accept_dinov3_license:raise RuntimeError('Read licenses/DINOv3-LICENSE.md and explicitly accept it in Install TRELLIS Studio.cmd.')
     gpu_profile, plan_id, plan=detect_windows_package_plan(ROOT)
     print(f"{'Windows' if WINDOWS else 'Linux'} GPU packages: {gpu_profile} / {plan_id}",flush=True)
+    config=ROOT/'config/runtime.json';config.parent.mkdir(exist_ok=True)
+    if not config.exists():config.write_text(json.dumps(dict(wsl_distribution=distribution) if WINDOWS else {},indent=2))
+    if os.environ.get('TRELLIS_TORCH_PLAN'):
+        # TRELLIS_TORCH_PLAN=default returns to the GPU's standard plan and forgets the saved choice.
+        settings=json.loads(config.read_text(encoding='utf-8-sig'))
+        if os.environ['TRELLIS_TORCH_PLAN']=='default':settings.pop('torch_plan',None)
+        else:settings['torch_plan']=plan_id
+        config.write_text(json.dumps(settings,indent=2))
     skip_rig=args.skip_rig
     if not skip_rig and not rig_supported(gpu_profile,ROOT):
         skip_rig=True
@@ -471,20 +494,16 @@ def main():
         if not find_blender():raise RuntimeError('Install Blender 5.2 LTS before continuing. See INSTALLATION.md.')
     if WINDOWS and not skip_rig:run('wsl.exe','-d',distribution,'--exec','true',timeout=25)
     source('engine',manifest['sources']['engine'])
+    profiles=load_profiles(ROOT)
+    standard_plan=next((gpu.get('windows' if WINDOWS else 'linux') for gpu in profiles['gpus'].values() if gpu.get('id')==gpu_profile),None)
+    reset_venv_for_plan(plan_id,standard_plan)
     python=ensure_venvs(args.uv)
+    record_venv_plan(plan_id)
     install_native_packages(args.uv,python,plan,plan_id)
     run(args.uv,'pip','install','--python',venv_python('.mcp-venv'),'-r',ROOT/'requirements-mcp-lock.txt')
     ensure_web()
     run(python,'-B',ROOT/'gpu_runtime.py',label='Checking the installed CUDA extensions before model downloads...',timeout=180)
     download_assets(manifest,{'generation','animations'})
-    config=ROOT/'config/runtime.json';config.parent.mkdir(exist_ok=True)
-    if not config.exists():config.write_text(json.dumps(dict(wsl_distribution=distribution) if WINDOWS else {},indent=2))
-    if os.environ.get('TRELLIS_TORCH_PLAN'):
-        # TRELLIS_TORCH_PLAN=default returns to the GPU's standard plan and forgets the saved choice.
-        settings=json.loads(config.read_text(encoding='utf-8-sig'))
-        if os.environ['TRELLIS_TORCH_PLAN']=='default':settings.pop('torch_plan',None)
-        else:settings['torch_plan']=plan_id
-        config.write_text(json.dumps(settings,indent=2))
     if not skip_rig:install_rig(manifest,distribution)
     verify(rig=False)
     record_workshop()
