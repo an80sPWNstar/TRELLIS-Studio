@@ -95,6 +95,9 @@ class PlanSelectionTests(TestCase):
         os.environ['TRELLIS_TORCH_PLAN'] = 'default'
         self.assertEqual(self.select()[1], DEFAULT_PLAN_ID)
 
+    def test_no_environment_and_no_saved_plan_uses_standard_plan(self):
+        self.assertEqual(self.select()[1], DEFAULT_PLAN_ID)
+
     def test_saved_plan_used_when_environment_unset(self):
         (self.root / 'config').mkdir()
         (self.root / 'config/runtime.json').write_text(json.dumps({'torch_plan': NEW_PLAN}), encoding='utf-8')
@@ -260,7 +263,7 @@ class SavedPlanTests(TestCase):
         saved = self.run_saved_plan(NEW_PLAN, {}, initial)
         self.assertEqual(saved, initial)
 
-    def test_failed_install_does_not_keep_new_plan_choice(self):
+    def test_failed_switch_back_still_forgets_saved_plan(self):
         events = {}
         saved = self.run_saved_plan(DEFAULT_PLAN_ID, {'TRELLIS_TORCH_PLAN': 'default'}, {'torch_plan': NEW_PLAN, 'keep': 1},
                                     install_error=RuntimeError('pip failed'), events=events)

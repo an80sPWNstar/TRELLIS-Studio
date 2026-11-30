@@ -239,7 +239,9 @@ def reset_venv_for_plan(plan_id,standard_plan):
     built=marker.read_text(encoding='utf-8').strip() if marker.is_file() else standard_plan
     if built!=plan_id:
         print(f'Rebuilding the Python environment: it was built for {built}, this install uses {plan_id}.',flush=True)
-        shutil.rmtree(venv)
+        # Move it aside before deleting: a delete that fails partway must never leave a .venv that has lost its marker.
+        stale=ROOT/'.venv-replaced';shutil.rmtree(stale,ignore_errors=True)
+        venv.rename(stale);shutil.rmtree(stale,ignore_errors=True)
 
 
 def record_venv_plan(plan_id):
@@ -375,7 +377,8 @@ def build_linux_extensions(uv, python, plan, plan_id):
     """Linux has no prebuilt Studio wheels: compile the CUDA extensions for the selected GPU."""
     cuda_home=Path(os.environ.get('CUDA_HOME','/usr/local/cuda'))
     if not (cuda_home/'bin/nvcc').is_file():
-        raise RuntimeError(f'nvcc was not found under {cuda_home}. Install the CUDA toolkit 12.8 (see INSTALLATION.md), or set CUDA_HOME.')
+        cuda=plan['index_url'].rstrip('/').rsplit('/cu',1)[-1]
+        raise RuntimeError(f'nvcc was not found under {cuda_home}. Install the CUDA toolkit {cuda[:-1]}.{cuda[-1]} for {plan_id} (see INSTALLATION.md), or set CUDA_HOME.')
     select_gpu(ROOT)
     capability=subprocess.check_output([str(python),'-c','import torch;print("%d.%d"%torch.cuda.get_device_capability())'],text=True,cwd=ROOT).strip()
     env=dict(os.environ,CUDA_HOME=str(cuda_home),TORCH_CUDA_ARCH_LIST=os.environ.get('TORCH_CUDA_ARCH_LIST',capability),MAX_JOBS=os.environ.get('MAX_JOBS','8'))
