@@ -242,7 +242,9 @@ def reset_venv_for_plan(plan_id,standard_plan):
         # Move it aside before deleting: a delete that fails partway must never leave a .venv that has lost its marker.
         # A fresh folder for each switch, so nothing already in the install folder is ever deleted.
         stale=Path(tempfile.mkdtemp(prefix='.venv-replaced-',dir=ROOT))
-        venv.rename(stale/'.venv');shutil.rmtree(stale,ignore_errors=True)
+        try:venv.rename(stale/'.venv')
+        except OSError:stale.rmdir();raise
+        shutil.rmtree(stale,ignore_errors=True)
 
 
 def record_venv_plan(plan_id):
